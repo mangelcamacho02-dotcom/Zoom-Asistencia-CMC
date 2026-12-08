@@ -1,0 +1,5 @@
+# Datos reales: NO subir (el repositorio es público)
+*.xlsx
+*.xls
+*.csv
+node_modules/
