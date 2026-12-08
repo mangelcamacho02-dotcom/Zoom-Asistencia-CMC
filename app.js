@@ -584,34 +584,90 @@ const fmtClock = ms => new Date(ms).toLocaleTimeString('es-CR',{timeZone:'UTC',h
 const fmtDay = ms => new Date(ms).getUTCFullYear()>1970 ? new Date(ms).toLocaleDateString('es-CR',{timeZone:'UTC'}) : '';
 function sesionTxt(full){
   const x=state.sesion; if (!x) return '';
-  const rango = x.inicio!=null ? ` (${fmtClock(x.inicio)} – ${fmtClock(x.fin)})` : '';
+  const rango = x.multi ? ` (suma de ${x.multi} sesiones)` : x.inicio!=null ? ` (${fmtClock(x.inicio)} – ${fmtClock(x.fin)})` : '';
   return full ? `${durText(x.min)}${rango}` : `Duración de la actividad: ${durText(x.min)}${rango}`;
 }
 
-async function handleAttendeeFile(file){
-  if (!file) return;
-  if (!checkFile(file, 'val-msg')) return;
+// Uno o varios archivos. Con append=true se suman al reporte que ya está abierto (otra sesión de la misma actividad).
+async function handleAttendeeFiles(files, append=false){
+  files=[...(files||[])]; if (!files.length) return;
+  for (const f of files) if (!checkFile(f, 'val-msg')) return;
   showMsg('val-msg', null);
   try{
-    const rows = await fileToRows(file);
-    loadAttendees(rows, file.name);
-    toast(state.attendees.length+' asistentes cargados');
+    const sources=[];
+    for (const f of files){
+      try{ sources.push({name:f.name, rows:await fileToRows(f)}); }
+      catch(e){ throw new Error('«'+f.name+'»: '+e.message); }
+    }
+    loadAttendeeSources(sources, append);
   }catch(e){ showMsg('val-msg','err',esc(e.message)); }
-  $('file-att').value='';
+  $('file-att').value=''; $('file-att-add').value='';
+}
+function loadAttendeeSources(sources, append=false){
+  const keep = append && state.attendees.length;
+  if (keep){
+    const ya = new Set(state.fileName.split(' + '));
+    const rep_ = sources.filter(x=>ya.has(x.name)); sources = sources.filter(x=>!ya.has(x.name));
+    if (rep_.length) toast('Ya estaba incluido: '+rep_.map(x=>x.name).join(', '));
+    if (!sources.length) return;
+    sources = [{name:state.fileName, rows:state.rows, sesion:state.sesion}, ...sources];
+  }
+  const name = sources.length===1 ? sources[0].name : sources.map(x=>x.name).join(' + ');
+  const rows = sources.length===1 ? sources[0].rows : combineReports(sources);
+  const before = keep ? state.attendees.filter(P).length : 0;
+  // Con varias sesiones, la duración de la actividad es la suma de la duración de cada una (no desde la primera entrada hasta la última salida)
+  let sesion;
+  if (sources.length>1){
+    const ss = sources.map(x=>{ if (x.sesion) return x.sesion; try{ return processRows(x.rows).sesion; }catch(e){ return null; } });
+    if (ss.every(Boolean)){
+      const n = ss.reduce((k,x)=>k+(x.multi||1),0);
+      sesion = {inicio:Math.min(...ss.map(x=>x.inicio??Infinity)), fin:Math.max(...ss.map(x=>x.fin??-Infinity)), min:ss.reduce((k,x)=>k+x.min,0), multi:n, origen:`Suma de la duración de las ${n} sesiones`};
+      if (!isFinite(sesion.inicio)) { sesion.inicio=null; sesion.fin=null; }
+    }
+  }
+  loadAttendees(rows, name, keep ? {overrides:state.overrides, accepted:state.accepted} : null, {keepName:keep, sesion});
+  if (keep){ undoReset(state); toast(`Reporte agregado: ahora son ${state.attendees.filter(P).length} asistentes (antes ${before})`); }
+  else toast(state.attendees.length+' asistentes cargados'+(sources.length>1?` de ${sources.length} reportes`:''));
+}
+// Convierte varios reportes (aunque tengan columnas distintas, de Zoom y de WebEx) a una sola tabla común
+const CANON_H = ['Nombre completo','Nombre','Apellido','Segundo apellido','Correo electrónico','Hora de entrada','Hora de salida','Duración (minutos)','Código profesional','Provincia','Archivo de origen'];
+function combineReports(sources){
+  const iso = ms => isNaN(ms) ? '' : new Date(ms).toISOString().slice(0,19).replace('T',' ');
+  const out=[CANON_H];
+  for (const src of sources){
+    const {best, map:m, score} = findHeader(src.rows);
+    if (best<0 || score<3) throw new Error('No se reconocieron las columnas de «'+src.name+'».');
+    const body=src.rows.slice(best+1);
+    const get=(r,f)=> m[f]!==undefined ? String(r[m[f]]??'').trim() : '';
+    const hasIv = m.entrada!==undefined && m.salida!==undefined;
+    const order = hasIv ? detectDateOrder(body.flatMap(r=>[get(r,'entrada'),get(r,'salida')])) : 'mdy';
+    const unit = m.tiempo!==undefined ? timeUnit(src.rows[best][m.tiempo]) : 'min';
+    for (const r of body){
+      const p = personFromRow(f=>get(r,f)); if (!p) continue;
+      const a = hasIv ? parseDT(get(r,'entrada'),order) : NaN, b = hasIv ? parseDT(get(r,'salida'),order) : NaN;
+      let min = m.tiempo!==undefined ? parseTime(get(r,'tiempo'), unit) : NaN;
+      if ((isNaN(min) || m.tiempo===undefined) && !isNaN(a) && !isNaN(b) && b>a) min=(b-a)/60000;
+      out.push([p.nombreCompleto, p.nombre, p.apellido, p.segundoApellido, p.correo, iso(a), iso(b), isNaN(min)?'':String(Math.round(min*100)/100),
+        get(r,'codigo'), get(r,'provincia'), src.name]);
+    }
+  }
+  return out;
 }
 // Carga un reporte ya leído (desde un archivo o desde el trabajo guardado)
-function loadAttendees(rows, fileName, saved){
+function loadAttendees(rows, fileName, saved, opts={}){
     const res = processRows(rows);
     if (!res.list.length) throw new Error('No se encontraron asistentes en el archivo.');
     state.fileName=fileName; state.raw={headers:res.headers, rows:res.dataRows}; state.rows=rows;
     state.attendees=res.list; state.byKey=new Map(res.list.map(a=>[a.key,a]));
     state.overrides=saved?.overrides||{}; state.accepted=saved?.accepted||{}; state.filter='all'; state.prov=null;
     // El nombre de la actividad se toma siempre del archivo nuevo, para no arrastrar el del evento anterior
-    if (!saved){ $('set-evento').value = fileName.replace(/\.[^.]+$/,''); saveSettings(); }
+    if (!saved && !opts.keepName){ $('set-evento').value = fileName.replace(/\.[^.]+$/,'').split(' + ')[0]; saveSettings(); }
+    if (!opts.keepName) undoReset(state);
     state.fresh=true;
     $('att-name').textContent=fileName;
     $('att-info').textContent=`${res.usedRows} registros, ${res.list.length} personas`;
-    state.sesion=res.sesion;
+    state.sesion = opts.sesion!==undefined ? opts.sesion : res.sesion;
+    if (opts.sesion!==undefined) res.sesion = opts.sesion;
     $('att-dur').textContent = res.sesion ? 'Duró '+sesionTxt(true) : 'Duración no disponible en el reporte';
     $('btn-use-dur').hidden = !res.sesion || Math.round(res.sesion.min)===parseFloat($('set-dur').value);
     const miss=[];
@@ -624,7 +680,8 @@ function loadAttendees(rows, fileName, saved){
     const t=state.settings.minTime;
     parts.push(['info', `Confirme el <b>nombre de la actividad</b> (arriba) y la regla: tiempo mínimo <b>${t ? t+' min' : 'sin definir'}</b>`+
       (t ? ', que es el que quedó guardado de la última vez. Si esta actividad usa otro, cámbielo en el menú lateral.' : '. Defínalo en el menú lateral.')]);
-    if (saved){ parts.length=0; parts.push(['info', restoredText(saved, fileName)]); if (!state.db) parts.push(['err','No hay base de médicos para validar. Ábrala desde <b>Base de médicos</b> en el menú.']); }
+    if (opts.keepName && !opts.restored){ parts.length=0; if (miss.length) parts.push(['warn','No se encontró la(s) columna(s): <b>'+miss.join(', ')+'</b>.']); parts.push(['info','Se combinaron los reportes: <b>'+esc(fileName)+'</b>. Las correcciones que ya había hecho se mantienen.']); }
+    if (opts.restored){ parts.length=0; parts.push(['info', restoredText(saved, fileName)]); if (!state.db) parts.push(['err','No hay base de médicos para validar. Ábrala desde <b>Base de médicos</b> en el menú.']); }
     const type = parts.some(p=>p[0]==='err') ? 'err' : parts.some(p=>p[0]==='warn') ? 'warn' : 'info';
     showMsg('val-msg', type, parts.map(p=>p[1]).join('<br>'));
     revalidate();
@@ -644,9 +701,9 @@ function checkFile(file, msgId){
 let saveTimer=null, saveWarned=false;
 function saveWorkSoon(){ clearTimeout(saveTimer); saveTimer=setTimeout(saveWork, 400); }
 function saveWork(){
-  const pack = (fileName, rows, o, a) => rows ? {fileName, rows, overrides:o, accepted:a, savedAt:new Date().toISOString()} : null;
+  const pack = (fileName, rows, o, a, sesion) => rows ? {fileName, rows, overrides:o, accepted:a, sesion, savedAt:new Date().toISOString()} : null;
   const w = {
-    att: state.attendees.length ? pack(state.fileName, state.rows, state.overrides, state.accepted) : null,
+    att: state.attendees.length ? pack(state.fileName, state.rows, state.overrides, state.accepted, state.sesion?.multi ? state.sesion : undefined) : null,
     reg: state.reg.list.length ? pack(state.reg.fileName, state.reg.rows, state.reg.overrides, state.reg.accepted) : null
   };
   if (!w.att && !w.reg){ try{ localStorage.removeItem(CONFIG.WORK_KEY); }catch(e){} return; }
@@ -661,8 +718,8 @@ function restoredText(saved, fileName){
 }
 function restoreWork(){
   const w = lsGet(CONFIG.WORK_KEY); if (!w) return;
-  try{ if (w.att?.rows?.length) loadAttendees(w.att.rows, w.att.fileName, w.att); }catch(e){ console.warn('No se pudo recuperar la asistencia', e); }
-  try{ if (w.reg?.rows?.length) loadReg(w.reg.rows, w.reg.fileName, w.reg); }catch(e){ console.warn('No se pudo recuperar la inscripción', e); }
+  try{ if (w.att?.rows?.length) loadAttendees(w.att.rows, w.att.fileName, w.att, {restored:true, keepName:true, sesion:w.att.sesion}); }catch(e){ console.warn('No se pudo recuperar la asistencia', e); }
+  try{ if (w.reg?.rows?.length) loadReg(w.reg.rows, w.reg.fileName, w.reg, {restored:true}); }catch(e){ console.warn('No se pudo recuperar la inscripción', e); }
 }
 function closeAttendees(){
   if (!confirm('¿Cerrar el reporte de asistentes? Se borran de este navegador los datos y las correcciones que hizo. Descargue antes el Excel si lo necesita.')) return;
@@ -946,6 +1003,7 @@ function renderWx(){
   const avg=t.reduce((s,x)=>s+x,0)/t.length, med=t[Math.floor(t.length/2)];
   const m=(l,v,u='')=>`<div><dt>${l}</dt><dd>${v}${u?`<small>${u}</small>`:''}</dd></div>`;
   $('wx-stats').innerHTML = (state.sesion ? m('Duración de la actividad',durText(state.sesion.min)) : '') + m('Filas únicas',A.length) + m('Tiempo promedio',Math.round(avg),'min') + m('Mediana',Math.round(med),'min') + m('Máximo',Math.round(t[t.length-1]),'min') + m('Se reconectaron',A.filter(a=>a.sesiones>1).length) + m('Con conexiones simultáneas',A.filter(a=>a.traslape).length);
+  renderTimeline();
   const pc=provCounts(), max=Math.max(1,...pc.map(x=>x[1]));
   $('wx-prov').innerHTML = pc.map(([p,n])=>`<button class="prov ${state.prov===p?'on':''}" data-prov="${esc(p)}" type="button"><span>${esc(p)}</span><b>${n}</b><i style="--w:${Math.round(n/max*100)}%"></i></button>`).join('');
   $('wx-clear-prov').hidden=!state.prov;
@@ -993,7 +1051,8 @@ function processRegRows(rows){
   list.forEach(x=>{ x.tk=tokens(x.nombreCompleto); x.codigos=[...x.codigos]; });
   return {list, map:m, headers:rows[best], dataRows:body, usedRows:used};
 }
-async function handleRegFile(file){
+async function handleRegFile(files){
+  const file = files && files.length!==undefined ? files[0] : files;
   if (!file) return;
   if (!checkFile(file, 'reg-msg')) return;
   showMsg('reg-msg', null);
@@ -1004,7 +1063,7 @@ async function handleRegFile(file){
   }catch(e){ showMsg('reg-msg','err',esc(e.message)); }
   $('file-reg').value='';
 }
-function loadReg(rows, fileName, saved){
+function loadReg(rows, fileName, saved, opts={}){
     const res = processRegRows(rows);
     if (!res.list.length) throw new Error('No se encontraron inscritos en el archivo.');
     const R=state.reg;
@@ -1017,7 +1076,8 @@ function loadReg(rows, fileName, saved){
     if (res.map.codigo===undefined) parts.push(['warn','No se encontró la columna del <b>código profesional</b> (la pregunta personalizada del formulario de Zoom). Todos quedarán como “sin código”.']);
     if (res.map.correo===undefined) parts.push(['warn','No se encontró la columna de <b>correo</b>. Los inscritos se reconocen solo por nombre.']);
     if (!state.db) parts.push(['err','No hay base de médicos para validar. Ábrala desde <b>Base de médicos</b> en el menú.']);
-    if (saved) parts.unshift(['info', restoredText(saved, fileName)]);
+    if (opts.restored) parts.unshift(['info', restoredText(saved, fileName)]);
+    undoReset(R);
     if (parts.length) showMsg('reg-msg', parts.some(p=>p[0]==='err')?'err':parts.some(p=>p[0]==='warn')?'warn':'info', parts.map(p=>p[1]).join('<br>'));
     revalidateReg();
     saveWorkSoon();
@@ -1529,13 +1589,14 @@ function confirmNoTime(){
 }
 async function exportFull(){
   if (!state.attendees.length || !needExcel() || !confirmNoTime()) return;
-  await saveWB(buildFullWorkbook(), safeName(state.settings.evento,'actividad')+' - informe de asistencia.xlsx'); toast('Informe en Excel descargado');
+  await saveWB(buildFullWorkbook(), safeName(state.settings.evento,'actividad')+' - informe de asistencia.xlsx'); saveHistory(true); toast('Informe en Excel descargado y guardado en el historial');
 }
 async function exportCert(){
   if (!state.attendees.length || !needExcel() || !confirmNoTime()) return;
   if (!state.attendees.some(a=>a.aprobado)){ toast('Ningún asistente cumple la regla de certificación'); return; }
   await saveWB(buildCertWorkbook(), safeName(state.settings.evento,'actividad')+' - lista para certificados.xlsx');
-  toast(state.attendees.filter(a=>a.aprobado).length+' médicos en la lista para certificados');
+  saveHistory(true);
+  toast(state.attendees.filter(a=>a.aprobado).length+' médicos en la lista para certificados (guardada en el historial)');
 }
 async function exportWxXLSX(){
   if (!state.attendees.length || !needExcel()) return;
@@ -1598,8 +1659,10 @@ function recalcMin(){
 // ═════════════════════════════════════════════════════════════
 //  EVENTOS
 // ═════════════════════════════════════════════════════════════
-const TABS=['val','reg','wx','db','help'];
+const TABS=['val','reg','wx','db','hist','help'];
 function switchTab(t){
+  document.querySelectorAll('details.menu[open]').forEach(d=>d.open=false);
+  if (t==='hist') renderHist();
   TABS.forEach(k=>$('panel-'+k).hidden = k!==t);
   document.querySelectorAll('.nav-item').forEach(b=>{ if(b.dataset.tab===t) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
   window.scrollTo(0,0);
@@ -1613,22 +1676,29 @@ function bindDrop(zoneId, inputId, panelId, changeBtnId, handler){
   dz.addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); $(inputId).click(); } });
   dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('dragging');});
   dz.addEventListener('dragleave',()=>dz.classList.remove('dragging'));
-  dz.addEventListener('drop',e=>{e.preventDefault();e.stopPropagation();dz.classList.remove('dragging');handler(e.dataTransfer.files[0]);});
-  $(inputId).addEventListener('change',e=>handler(e.target.files[0]));
+  dz.addEventListener('drop',e=>{e.preventDefault();e.stopPropagation();dz.classList.remove('dragging');handler(e.dataTransfer.files);});
+  $(inputId).addEventListener('change',e=>handler(e.target.files));
   $(changeBtnId).addEventListener('click',()=>$(inputId).click());
   $(panelId).addEventListener('dragover',e=>e.preventDefault());
-  $(panelId).addEventListener('drop',e=>{ e.preventDefault(); if(e.dataTransfer.files[0]) handler(e.dataTransfer.files[0]); });
+  $(panelId).addEventListener('drop',e=>{ e.preventDefault(); if(e.dataTransfer.files.length) handler(e.dataTransfer.files); });
 }
-bindDrop('drop-zone','file-att','panel-val','btn-change-file',handleAttendeeFile);
+bindDrop('drop-zone','file-att','panel-val','btn-change-file',f=>handleAttendeeFiles(f));
+$('btn-add-file').addEventListener('click',()=>$('file-att-add').click());
+$('file-att-add').addEventListener('change',e=>handleAttendeeFiles(e.target.files, true));
 bindDrop('reg-zone','file-reg','panel-reg','btn-reg-change',handleRegFile);
 $('btn-close-file').addEventListener('click',closeAttendees);
 $('btn-reg-close').addEventListener('click',closeReg);
 
 // Atajos: “/” busca en la sección visible, Esc limpia, Alt+1…5 cambia de sección
-const SEARCH_OF = {val:'val-search', reg:'reg-search', wx:'wx-search', db:'db-search'};
+const SEARCH_OF = {val:'val-search', reg:'reg-search', wx:'wx-search', db:'db-search', hist:'hist-search'};
 document.addEventListener('keydown',e=>{
   const tag=(e.target.tagName||'').toLowerCase(), typing = tag==='input'||tag==='textarea'||e.target.isContentEditable;
-  if (e.altKey && /^[1-5]$/.test(e.key)){ e.preventDefault(); switchTab(TABS[+e.key-1]); return; }
+  if ((e.ctrlKey||e.metaKey) && !e.shiftKey && e.key.toLowerCase()==='z' && !typing){
+    const cur=TABS.find(t=>!$('panel-'+t).hidden);
+    if (cur==='val' || cur==='reg'){ e.preventDefault(); undo(cur==='val'?state:state.reg); }
+    return;
+  }
+  if (e.altKey && /^[1-6]$/.test(e.key)){ e.preventDefault(); switchTab(TABS[+e.key-1]); return; }
   if (e.key==='/' && !typing && !e.ctrlKey && !e.metaKey){
     const cur=TABS.find(t=>!$('panel-'+t).hidden), inp=$(SEARCH_OF[cur]);
     if (inp && inp.offsetParent){ e.preventDefault(); inp.focus(); inp.select(); }
@@ -1667,7 +1737,7 @@ function bindCodeTable(tbody, getStore, reval){
     const v=inp.value.trim(), orig=String(a.codigo??'').trim();
     const cur = S.overrides[key]!==undefined ? String(S.overrides[key]) : orig;
     const idx=[...tbody.querySelectorAll('.code')].indexOf(inp);
-    if (v!==cur){ if (v===orig) delete S.overrides[key]; else S.overrides[key]=v; reval(); }
+    if (v!==cur){ undoPush(S); if (v===orig) delete S.overrides[key]; else S.overrides[key]=v; reval(); }
     if (next){
       const now=[...tbody.querySelectorAll('.code')];
       const same=now.findIndex(x=>x.dataset.key===key);
@@ -1680,6 +1750,7 @@ function bindCodeTable(tbody, getStore, reval){
   tbody.addEventListener('click',e=>{
     const b=e.target.closest('button'); if(!b) return;
     const S=getStore();
+    if (b.dataset.apply||b.dataset.accept||b.dataset.unaccept||b.dataset.revert) undoPush(S);
     if (b.dataset.apply){ S.overrides[b.dataset.key]=b.dataset.apply; reval(); toast('Código '+b.dataset.apply+' aplicado'); }
     else if (b.dataset.accept){ const a=S.byKey.get(b.dataset.accept); S.accepted[a.key]=a.codigoNorm; reval(); toast('Código aceptado'); }
     else if (b.dataset.unaccept){ delete S.accepted[b.dataset.unaccept]; reval(); }
@@ -1802,12 +1873,297 @@ $('file-staff').addEventListener('change',async e=>{
   e.target.value='';
 });
 
+// ═════════════════════════════════════════════════════════════
+//  DESHACER (correcciones de código y aceptaciones)
+// ═════════════════════════════════════════════════════════════
+const UNDO_MAX = 60;
+function undoPush(S){
+  S.undo = S.undo || [];
+  S.undo.push({overrides:{...S.overrides}, accepted:{...S.accepted}});
+  if (S.undo.length>UNDO_MAX) S.undo.shift();
+  renderUndo();
+}
+function undoReset(S){ S.undo=[]; renderUndo(); }
+function undo(S){
+  if (!S.undo?.length){ toast('No hay nada que deshacer'); return; }
+  const prev=S.undo.pop(); S.overrides=prev.overrides; S.accepted=prev.accepted;
+  (S===state ? revalidate : revalidateReg)(); renderUndo(); toast('Se deshizo la última corrección');
+}
+function renderUndo(){
+  const a=state.undo?.length||0, r=state.reg.undo?.length||0;
+  $('btn-undo').hidden=!a; $('btn-reg-undo').hidden=!r;
+  $('btn-undo').title=`Deshacer (Ctrl + Z) · ${a} ${plural(a,'cambio','cambios')}`;
+  $('btn-reg-undo').title=`Deshacer (Ctrl + Z) · ${r} ${plural(r,'cambio','cambios')}`;
+}
+$('btn-undo').addEventListener('click',()=>undo(state));
+$('btn-reg-undo').addEventListener('click',()=>undo(state.reg));
+
+// ═════════════════════════════════════════════════════════════
+//  TEMA (automático, claro u oscuro)
+// ═════════════════════════════════════════════════════════════
+const THEME_KEY='cmc_validador_tema_v1';
+function applyTheme(t){
+  if (t==='light'||t==='dark') document.documentElement.dataset.theme=t; else delete document.documentElement.dataset.theme;
+  document.querySelectorAll('[data-theme-set]').forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.themeSet===(t||'auto'))));
+}
+function initTheme(){ applyTheme(lsGet(THEME_KEY)||'auto'); }
+document.querySelectorAll('[data-theme-set]').forEach(b=>b.addEventListener('click',()=>{ lsSet(THEME_KEY,b.dataset.themeSet); applyTheme(b.dataset.themeSet); }));
+
+// ═════════════════════════════════════════════════════════════
+//  PEGAR DESDE EXCEL
+// ═════════════════════════════════════════════════════════════
+let pasteTarget='att';
+document.querySelectorAll('[data-paste]').forEach(b=>b.addEventListener('click',e=>{
+  e.stopPropagation(); pasteTarget=b.dataset.paste;
+  $('paste-in').value=''; $('paste-info').textContent='';
+  $('paste-h').textContent = pasteTarget==='reg' ? 'Pegar el reporte de inscripción' : 'Pegar el reporte de asistentes';
+  $('paste-dlg').returnValue=''; $('paste-dlg').showModal(); $('paste-in').focus();
+}));
+$('paste-in').addEventListener('input',()=>{
+  const rows=parseCSV($('paste-in').value);
+  $('paste-info').textContent = rows.length ? `${rows.length} filas, ${Math.max(...rows.map(r=>r.length))} columnas` : '';
+});
+$('paste-dlg').addEventListener('close',()=>{
+  if ($('paste-dlg').returnValue!=='ok') return;
+  const text=$('paste-in').value; if (!text.trim()) return;
+  const rows=parseCSV(text), name='Datos pegados '+new Date().toLocaleString('es-CR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  if (pasteTarget==='reg'){
+    try{ showMsg('reg-msg',null); loadReg(rows, name); toast(state.reg.list.length+' inscritos cargados'); }catch(e){ showMsg('reg-msg','err',esc(e.message)); }
+  } else {
+    try{ showMsg('val-msg',null); loadAttendeeSources([{name, rows}], false); }catch(e){ showMsg('val-msg','err',esc(e.message)); }
+  }
+});
+
+// ═════════════════════════════════════════════════════════════
+//  MENÚ “MÁS”: resumen, combinar correspondencia, correos, imprimir
+// ═════════════════════════════════════════════════════════════
+document.addEventListener('click',e=>{ document.querySelectorAll('details.menu[open]').forEach(d=>{ if(!d.contains(e.target)) d.open=false; }); });
+const closeMenus = () => document.querySelectorAll('details.menu[open]').forEach(d=>d.open=false);
+const fechaActividad = () => state.sesion?.inicio!=null && fmtDay(state.sesion.inicio) ? fmtDay(state.sesion.inicio) : new Date().toLocaleDateString('es-CR');
+function summaryText(){
+  const A=state.attendees, PA=A.filter(P), tot=PA.length, si=PA.filter(a=>a.aprobado).length, ints=PA.filter(a=>a.internoSin).length;
+  const no=PA.filter(a=>!a.aprobado && !a.interno);
+  const cnt=k=>no.filter(a=>reasons(a).some(x=>x.k===k)).length;
+  const pct = n => tot ? ` (${Math.round(n/tot*100)} %)` : '';
+  const det=[['sin código','nocode'],['código inexistente','notfound'],['código de otra persona','mismatch'],['nombre por verificar','verify'],['tiempo insuficiente','time']]
+    .map(([l,k])=>[l,cnt(k)]).filter(x=>x[1]).map(x=>`${x[0]} ${x[1]}`).join(', ');
+  return [
+    `Actividad: ${state.settings.evento||'Sin nombre'}`,
+    `Fecha: ${fechaActividad()}${state.sesion?` · Duración: ${sesionTxt(true)}`:''}`,
+    `Tiempo mínimo para certificar: ${state.settings.minTime ? state.settings.minTime+' min' : 'no definido'}`,
+    `Asistentes: ${tot}`,
+    `Reciben certificado: ${si}${pct(si)}`,
+    ints ? `Personal interno sin certificado: ${ints}` : '',
+    `No reciben certificado: ${no.length}${pct(no.length)}${det?` (${det})`:''}`,
+  ].filter(Boolean).join('\n');
+}
+$('btn-summary').addEventListener('click',async()=>{ closeMenus(); if(!state.attendees.length) return; toast(await copyText(summaryText()) ? 'Resumen copiado: péguelo donde quiera' : 'No se pudo copiar'); });
+$('btn-merge').addEventListener('click',()=>{
+  closeMenus();
+  const si=[...state.attendees].filter(a=>a.aprobado).sort(sorter({col:'dbNombre',dir:'asc'}));
+  if (!si.length){ toast('Ningún asistente recibe certificado todavía'); return; }
+  const ev=state.settings.evento||'', fecha=fechaActividad(), horas=state.sesion ? (Math.round(state.sesion.min/60*10)/10).toString().replace('.',',') : '';
+  downloadCSV([['Nombre','Código profesional','Correo','Actividad','Fecha','Duración de la actividad (horas)','Tiempo conectado (min)'],
+    ...si.map(a=>[titleCase(a.dbNombre), a.codigoNorm, a.correo, ev, fecha, horas, Math.round(a.tiempoEval)])],
+    safeName(ev,'actividad')+' - combinar correspondencia.csv');
+  toast(`${si.length} médicos listos para combinar correspondencia`);
+});
+$('btn-emails-cert').addEventListener('click',()=>{ closeMenus(); copyEmails(state.attendees.filter(a=>a.aprobado),'de médicos con certificado'); });
+$('btn-print').addEventListener('click',()=>{ closeMenus(); setTimeout(()=>window.print(),50); });
+$('btn-hist-save').addEventListener('click',()=>{ closeMenus(); if(!state.attendees.length) return; saveHistory(); toast('Actividad guardada en el historial'); });
+
+// ═════════════════════════════════════════════════════════════
+//  HISTORIAL DE ACTIVIDADES
+// ═════════════════════════════════════════════════════════════
+const HIST_KEY='cmc_validador_historial_v1', HIST_MAX=150;
+let hist=[];
+function loadHistory(){ const h=lsGet(HIST_KEY); hist=Array.isArray(h)?h:[]; $('badge-hist').textContent=hist.length||''; }
+function storeHistory(){
+  while (!lsSet(HIST_KEY,hist) && hist.length>1) hist.pop();   // si no cabe, se descartan las más antiguas
+  $('badge-hist').textContent=hist.length||'';
+}
+function saveHistory(silent){
+  const A=state.attendees; if (!A.length) return;
+  const PA=A.filter(P), si=PA.filter(a=>a.aprobado);
+  const ev=state.settings.evento||'Actividad sin nombre';
+  const id=(ev+'|'+state.fileName).toLowerCase();
+  const entry={
+    id, evento:ev, archivo:state.fileName, guardado:new Date().toISOString(),
+    fecha: state.sesion?.inicio!=null && new Date(state.sesion.inicio).getUTCFullYear()>1970 ? state.sesion.inicio : null,
+    duracion: state.sesion ? Math.round(state.sesion.min) : null, minTime: state.settings.minTime||0,
+    total:PA.length, certificados:si.length, internos:PA.filter(a=>a.internoSin).length,
+    cert: si.map(a=>({n:titleCase(a.dbNombre), c:a.codigoNorm, e:a.correo, t:Math.round(a.tiempoEval), a:a.nombreCompleto}))
+  };
+  hist = [entry, ...hist.filter(h=>h.id!==id)].slice(0,HIST_MAX);
+  storeHistory();
+  if (!$('panel-hist').hidden) renderHist();
+}
+const histDate = h => h.fecha!=null ? new Date(h.fecha).toLocaleDateString('es-CR',{timeZone:'UTC'}) : new Date(h.guardado).toLocaleDateString('es-CR');
+function renderHist(){
+  const has=hist.length>0;
+  $('hist-empty').hidden=has; $('hist-results').hidden=!has;
+  if (!has) return;
+  const q=lowerSearch($('hist-search').value.trim()), qc=normCode(q), qt=tokens(q);
+  // Médicos que coinciden con la búsqueda (por código exacto, correo o todas las palabras del nombre)
+  const people=new Map();
+  if (q.length>=3){
+    for (const h of hist) for (const c of h.cert){
+      const hit = (qc && /^\D*\d[\d\s.-]*$/.test(q) && c.c===qc) || (q.includes('@') && (c.e||'').includes(q)) ||
+                  (qt.length && !/\d/.test(q) && qt.every(t=>tokens(c.n+' '+c.a).some(y=>y.startsWith(t))));
+      if (!hit) continue;
+      const k=c.c||c.e; let pp=people.get(k); if(!pp){ pp={n:c.n,c:c.c,acts:[]}; people.set(k,pp); }
+      pp.acts.push(h);
+    }
+  }
+  const P_=[...people.values()].slice(0,50);
+  $('hist-people').hidden=!P_.length;
+  $('hist-people-tbody').innerHTML=P_.map(pp=>`<tr><td class="nm">${esc(pp.n)}</td><td class="num">${esc(pp.c)}</td><td>${pp.acts.map(h=>`${esc(h.evento)} <span class="sub" style="display:inline">(${esc(histDate(h))})</span>`).join('<br>')}</td></tr>`).join('');
+  const peopleIds=new Set(P_.flatMap(pp=>pp.acts.map(h=>h.id)));
+  const rows = !q ? hist : hist.filter(h=>lowerSearch(h.evento+' '+h.archivo).includes(q) || peopleIds.has(h.id));
+  const tc=hist.reduce((s,h)=>s+h.certificados,0), ta=hist.reduce((s,h)=>s+h.total,0);
+  const uniq=new Set(hist.flatMap(h=>h.cert.map(c=>c.c))).size;
+  const m=(l,v)=>`<div><dt>${l}</dt><dd>${v}</dd></div>`;
+  $('hist-stats').innerHTML = m('Actividades',hist.length)+m('Asistencias',ta.toLocaleString('es-CR'))+m('Certificados emitidos',tc.toLocaleString('es-CR'))+m('Médicos distintos certificados',uniq.toLocaleString('es-CR'));
+  $('hist-count').textContent=`${rows.length} de ${hist.length} actividades`;
+  $('hist-tbody').innerHTML = rows.length ? rows.map(h=>`<tr>
+    <td>${esc(histDate(h))}</td>
+    <td><div class="nm">${esc(h.evento)}</div><div class="sub">${esc(h.archivo)}${h.duracion?' · '+durText(h.duracion):''}</div></td>
+    <td class="r num">${h.total}</td>
+    <td class="r num">${h.certificados}<div class="sub">${h.total?Math.round(h.certificados/h.total*100):0} %</div></td>
+    <td>${h.minTime?h.minTime+' min':'<span class="dash">No definido</span>'}</td>
+    <td><div class="hist-acts"><button class="tl" type="button" data-hcert="${esc(h.id)}">Lista para certificados</button><button class="tl" type="button" data-hmail="${esc(h.id)}">Copiar correos</button><button class="tl" type="button" data-hdel="${esc(h.id)}" style="color:var(--err)">Eliminar</button></div></td>
+  </tr>`).join('') : '<tr><td colspan="6" class="empty-row">Ninguna actividad coincide con la búsqueda.</td></tr>';
+}
+let ht; $('hist-search').addEventListener('input',()=>{ clearTimeout(ht); ht=setTimeout(renderHist,150); });
+$('hist-tbody').addEventListener('click',async e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  const h=hist.find(x=>x.id===(b.dataset.hcert||b.dataset.hmail||b.dataset.hdel)); if(!h) return;
+  if (b.dataset.hcert){
+    if (!needExcel()) return;
+    const wb=newWB();
+    tableSheet(wb,'Certificados',{tab:XC.ok, title:`Lista para certificados: ${h.evento}`, footer:h.evento,
+      subtitle:`${h.certificados} médicos cumplen la regla. Fecha: ${histDate(h)}. Tiempo mínimo: ${h.minTime?h.minTime+' min':'no definido'}. Reporte: ${h.archivo}`,
+      note:RULE_TEXT, rows:h.cert, empty:'Ningún asistente cumplió la regla.',
+      columns:[C.n, {h:'Nombre para el certificado (según el Colegio)',w:40,v:'n',bold:true,wrap:true}, {h:'Código profesional',w:13,v:x=>codeOut(x.c),align:'center'},
+        {h:'Nombre escrito por el asistente',w:32,v:'a',wrap:true}, {h:'Correo',w:32,v:'e'}, {h:'Tiempo conectado (min)',w:13,v:'t',align:'center'}, {h:'Actividad',w:34,v:()=>h.evento,wrap:true}]});
+    await saveWB(wb, safeName(h.evento,'actividad')+' - lista para certificados.xlsx');
+  } else if (b.dataset.hmail) copyEmails(h.cert.map(c=>({correo:c.e})), 'en esa actividad');
+  else if (b.dataset.hdel){
+    if (!confirm(`¿Eliminar «${h.evento}» del historial?`)) return;
+    hist=hist.filter(x=>x!==h); storeHistory(); renderHist(); toast('Actividad eliminada del historial');
+  }
+});
+$('hist-xlsx').addEventListener('click',async()=>{
+  if (!hist.length || !needExcel()) return;
+  const wb=newWB();
+  tableSheet(wb,'Actividades',{title:`Historial de actividades: ${hist.length}`, subtitle:'Generado el '+new Date().toLocaleString('es-CR'),
+    columns:[C.n,{h:'Fecha',w:12,v:h=>histDate(h)},{h:'Actividad',w:44,v:'evento',bold:true,wrap:true},{h:'Duración (min)',w:12,v:h=>h.duracion??'',align:'center'},
+      {h:'Tiempo mínimo (min)',w:13,v:h=>h.minTime||'',align:'center'},{h:'Asistentes',w:12,v:'total',align:'center'},{h:'Certificados',w:12,v:'certificados',align:'center'},
+      {h:'% certificado',w:12,v:h=>h.total?h.certificados/h.total:0,fmt:'0%',align:'center'},{h:'Reporte',w:34,v:'archivo',wrap:true}], rows:hist});
+  const all=hist.flatMap(h=>h.cert.map(c=>({...c, ev:h.evento, f:histDate(h)})));
+  tableSheet(wb,'Certificados',{tab:XC.ok, title:`Certificados emitidos: ${all.length}`, subtitle:'Un renglón por médico y actividad',
+    columns:[C.n,{h:'Nombre (según el Colegio)',w:36,v:'n',bold:true,wrap:true},{h:'Código profesional',w:13,v:x=>codeOut(x.c),align:'center'},{h:'Correo',w:30,v:'e'},
+      {h:'Actividad',w:40,v:'ev',wrap:true},{h:'Fecha',w:12,v:'f'},{h:'Tiempo conectado (min)',w:13,v:'t',align:'center'}], rows:all.sort((a,b)=>a.n.localeCompare(b.n,'es'))});
+  const per=new Map(); all.forEach(x=>{ const p=per.get(x.c)||{n:x.n,c:x.c,e:x.e,k:0,acts:[]}; p.k++; p.acts.push(x.ev); per.set(x.c,p); });
+  tableSheet(wb,'Por médico',{tab:XC.petrol, title:`Médicos certificados: ${per.size}`, subtitle:'Cuántas actividades certificó cada médico',
+    columns:[C.n,{h:'Nombre (según el Colegio)',w:36,v:'n',bold:true,wrap:true},{h:'Código profesional',w:13,v:x=>codeOut(x.c),align:'center'},{h:'Correo',w:30,v:'e'},
+      {h:'Actividades',w:12,v:'k',align:'center'},{h:'Cuáles',w:60,v:x=>x.acts.join('\n'),wrap:true}],
+    rows:[...per.values()].sort((a,b)=>b.k-a.k||a.n.localeCompare(b.n,'es')), rowHeight:x=>Math.max(18,x.acts.length*14+4)});
+  await saveWB(wb,'historial de actividades.xlsx');
+});
+$('hist-backup').addEventListener('click',()=>{
+  const url=URL.createObjectURL(new Blob([JSON.stringify({tipo:'historial-validador-cmc', version:1, fecha:new Date().toISOString(), actividades:hist})],{type:'application/json'}));
+  const a=document.createElement('a'); a.href=url; a.download='respaldo historial validador '+new Date().toISOString().slice(0,10)+'.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),2000);
+});
+$('hist-restore').addEventListener('click',()=>$('file-hist').click());
+$('file-hist').addEventListener('change',async e=>{
+  const f=e.target.files[0]; e.target.value=''; if(!f) return;
+  try{
+    const j=JSON.parse(await f.text());
+    if (j.tipo!=='historial-validador-cmc' || !Array.isArray(j.actividades)) throw new Error('El archivo no es un respaldo del historial.');
+    const ids=new Set(hist.map(h=>h.id)); const nuevas=j.actividades.filter(h=>h && h.id && Array.isArray(h.cert) && !ids.has(h.id));
+    hist=[...hist,...nuevas].sort((a,b)=>String(b.guardado).localeCompare(String(a.guardado))).slice(0,HIST_MAX);
+    storeHistory(); renderHist(); toast(`${nuevas.length} ${plural(nuevas.length,'actividad agregada','actividades agregadas')} desde el respaldo`);
+  }catch(err){ toast(err.message.startsWith('El archivo')?err.message:'No se pudo leer el respaldo'); }
+});
+
+// ═════════════════════════════════════════════════════════════
+//  VALIDAR UNA LISTA DE CÓDIGOS (Base de médicos)
+// ═════════════════════════════════════════════════════════════
+let bulkRes=[];
+const BULK_TXT = {valid:['Válido','ok'], verify:['Existe','blue'], mismatch:['El nombre no coincide','plum'], notfound:['No existe','warn'], nocode:['Sin código','err'], nodb:['Sin base','err']};
+$('bulk-run').addEventListener('click',()=>{
+  if (!state.db){ toast('Primero cargue la base de médicos'); return; }
+  const lines=$('bulk-in').value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  if (!lines.length){ $('bulk-in').focus(); return; }
+  bulkRes=lines.map(l=>{
+    const m=l.match(/(?:MED|CMC)?\s*[#:.-]?\s*(\d[\d.\s]{0,12}\d|\d)/i);
+    const raw=m?m[0]:'', nombre=titleCase((m ? l.replace(m[0],' ') : l).replace(/[\t,;|]+/g,' ').replace(/\s+/g,' ').trim());
+    const o=checkCode({tk:tokens(nombre)}, raw, null);
+    return {linea:l, codigo:o.codigoNorm, nombre, dbNombre:titleCase(o.dbNombre), estado:o.estado, nota:o.nota};
+  });
+  const c=k=>bulkRes.filter(x=>x.estado===k).length;
+  const ex=c('valid')+c('verify'), nf=c('notfound');
+  $('bulk-info').textContent=`${bulkRes.length} ${plural(bulkRes.length,'línea','líneas')}: ${ex} ${plural(ex,'existe','existen')}, ${nf} no ${plural(nf,'existe','existen')}, ${c('mismatch')} con otro nombre, ${c('nocode')} sin código`;
+  $('bulk-wrap').hidden=false; $('bulk-csv').hidden=false; $('bulk-clear').hidden=false;
+  $('bulk-tbody').innerHTML=bulkRes.map((x,i)=>{ const [t,cl]=BULK_TXT[x.estado];
+    return `<tr><td class="c-n">${i+1}</td><td class="num">${esc(x.codigo)||'<span class="dash">—</span>'}</td><td>${esc(x.nombre)||'<span class="dash">—</span>'}</td><td class="nm">${esc(x.dbNombre)||'<span class="dash">—</span>'}</td><td><span class="st-res ${cl}">${t}</span>${x.nota&&x.estado!=='verify'?`<div class="sub">${esc(x.nota)}</div>`:''}</td></tr>`; }).join('');
+});
+$('bulk-csv').addEventListener('click',()=>downloadCSV([['Línea pegada','Código','Nombre escrito','Nombre en el Colegio','Resultado'],
+  ...bulkRes.map(x=>[x.linea,x.codigo,x.nombre,x.dbNombre,BULK_TXT[x.estado][0]])],'validacion de lista de codigos.csv'));
+$('bulk-clear').addEventListener('click',()=>{ bulkRes=[]; $('bulk-in').value=''; $('bulk-wrap').hidden=true; $('bulk-csv').hidden=true; $('bulk-clear').hidden=true; $('bulk-info').textContent=''; });
+
+// ═════════════════════════════════════════════════════════════
+//  GRÁFICO: personas conectadas a lo largo de la actividad
+// ═════════════════════════════════════════════════════════════
+function timelineData(){
+  const people=state.attendees.filter(a=>P(a) && a.ivs && a.ivs.length);
+  if (people.length<2) return null;
+  // Intervalos por persona (si un médico entró con dos correos, se unen para no contarlo dos veces)
+  const groups=new Map();
+  for (const a of state.attendees){ if(!a.ivs) continue; const root=a.secundario?a.principal:a; if(!P(root)) continue; const g=groups.get(root)||[]; g.push(...a.ivs); groups.set(root,g); }
+  let ini=Infinity, fin=-Infinity; for (const g of groups.values()) for (const [s,e] of g){ if(s<ini) ini=s; if(e>fin) fin=e; }
+  if (state.sesion?.inicio!=null && state.sesion?.fin!=null){ ini=Math.min(ini,state.sesion.inicio); fin=Math.max(fin,state.sesion.fin); }
+  const spanMin=(fin-ini)/60000; if (!(spanMin>1) || spanMin>24*60) return null;
+  const step=Math.max(1, Math.ceil(spanMin/240)), n=Math.floor(spanMin/step)+1, pts=new Array(n).fill(0);
+  for (const g of groups.values()){
+    const seen=new Uint8Array(n);
+    for (const [s,e] of g){ const a=Math.max(0,Math.ceil((s-ini)/60000/step)), b=Math.min(n-1,Math.floor((e-ini)/60000/step)); for(let i=a;i<=b;i++) seen[i]=1; }
+    for (let i=0;i<n;i++) pts[i]+=seen[i];
+  }
+  return {ini, step, pts};
+}
+function renderTimeline(){
+  const d=timelineData(); $('wx-timeline').hidden=!d; if(!d) return;
+  const W=1000, H=200, L=34, R=10, T=10, B=24, max=Math.max(...d.pts), yMax=Math.max(4, Math.ceil(max/4)*4);
+  const x=i=>L+(W-L-R)*i/Math.max(1,d.pts.length-1), y=v=>T+(H-T-B)*(1-v/yMax);
+  const peakI=d.pts.indexOf(max), clock=i=>fmtClock(d.ini+i*d.step*60000);
+  const line=d.pts.map((v,i)=>`${i?'L':'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const grid=[0,.5,1].map(f=>{ const v=Math.round(yMax*f); return `<line class="grid" x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${L-6}" y="${y(v)+4}" text-anchor="end">${v}</text>`; }).join('');
+  const ticks=[0,.25,.5,.75,1].map(f=>{ const i=Math.round((d.pts.length-1)*f); return `<text class="ax" x="${x(i)}" y="${H-6}" text-anchor="${f===0?'start':f===1?'end':'middle'}">${clock(i)}</text>`; }).join('');
+  $('wx-tl-note').textContent=`Máximo: ${max} ${plural(max,'persona','personas')} a la vez (a las ${clock(peakI)}). Pase el cursor para ver cada momento.`;
+  $('wx-tl').innerHTML=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Personas conectadas por minuto. Máximo: ${max}, a las ${clock(peakI)}">${grid}
+    <path class="area" d="${line}L${x(d.pts.length-1)},${y(0)}L${x(0)},${y(0)}Z"/><path class="line" d="${line}" vector-effect="non-scaling-stroke"/>${ticks}
+    <line class="cross" id="tl-cross" y1="${T}" y2="${H-B}" visibility="hidden" vector-effect="non-scaling-stroke"/></svg><div class="tl-tip" id="tl-tip" hidden></div>`;
+  const svg=$('wx-tl').querySelector('svg'), tip=$('tl-tip'), cross=$('tl-cross');
+  svg.addEventListener('mousemove',e=>{
+    const r=svg.getBoundingClientRect(), fx=(e.clientX-r.left)/r.width*W;
+    const i=Math.max(0,Math.min(d.pts.length-1,Math.round((fx-L)/(W-L-R)*(d.pts.length-1))));
+    cross.setAttribute('x1',x(i)); cross.setAttribute('x2',x(i)); cross.setAttribute('visibility','visible');
+    tip.hidden=false; tip.textContent=`${clock(i)} · ${d.pts[i]} ${plural(d.pts[i],'persona','personas')}`;
+    tip.style.left=(x(i)/W*r.width+16)+'px'; tip.style.top=(y(d.pts[i])/H*r.height+14)+'px';
+  });
+  svg.addEventListener('mouseleave',()=>{ tip.hidden=true; cross.setAttribute('visibility','hidden'); });
+}
+
 loadSettings();
 $('set-evento').value = state.settings.evento || '';
 const viaLink = loadConn();
 renderConn();
 loadDBCache();
 loadStaffCache();
+initTheme();
+loadHistory();
 restoreWork();
 refreshDB(!!viaLink);
 refreshStaff();

@@ -36,8 +36,21 @@ La hoja debe estar compartida como **“Cualquier persona con el enlace – Lect
 - **Revisión:** consolida cada asistente (suma reconexiones sin contar dos veces las conexiones simultáneas), valida el código y el nombre contra el Colegio, aplica el tiempo mínimo y sugiere códigos por nombre.
 - **Aprobar inscritos:** decide a quién aprobar en Zoom y copia los correos.
 - **Asistentes:** tiempo por persona y distribución por provincia.
-- **Base de médicos:** sincronización, carga desde archivo y consulta rápida.
+- **Base de médicos:** sincronización, carga desde archivo, consulta rápida y validación de listas.
+- **Historial:** actividades pasadas y sus certificados.
 - **Ayuda:** guía paso a paso y preguntas frecuentes.
+
+## Facilidades
+
+- **Varias sesiones en una actividad:** elija varios reportes a la vez (Zoom y WebEx, aunque tengan columnas distintas) o use **Agregar otro reporte**. Se combinan, el tiempo de cada persona se suma y la duración de la actividad es la suma de las sesiones.
+- **Pegar desde Excel:** copie la tabla de asistentes o de inscritos y péguela, sin guardar un archivo.
+- **Deshacer** cada corrección (botón o `Ctrl + Z`).
+- **Menú Más:** copiar un resumen en texto (para correo o WhatsApp), CSV para **combinar correspondencia** y hacer los certificados en Word, copiar los correos de quienes reciben certificado, imprimir.
+- **Historial de actividades:** cada lista para certificados que descarga queda guardada. Puede volver a descargarla, copiar sus correos, buscar en qué actividades se certificó un médico, sacar un Excel con todo el historial (por actividad, por certificado y por médico) y respaldarlo en un archivo para pasarlo a otra computadora.
+- **Gráfico de conexión:** en Asistentes, cuántas personas estuvieron conectadas en cada momento y el máximo simultáneo.
+- **Validar una lista de códigos** pegada en Base de médicos, con resultado descargable.
+- **Base de médicos completa:** se lee la hoja tal cual y se muestra cuántas filas se descartaron y por qué (repetidas, sin código, código no válido), con descarga de esas filas.
+- **Tema claro u oscuro** a elección (o automático).
 
 ## Mejoras de esta versión (respecto al archivo HTML único)
 
@@ -49,7 +62,7 @@ La hoja debe estar compartida como **“Cualquier persona con el enlace – Lect
 - **Protección en los CSV:** un nombre escrito como fórmula (`=…`) por un asistente no se ejecuta al abrir el archivo en Excel.
 - Validación del archivo antes de leerlo (formato y tamaño máximo de 25 MB).
 - Sección de **Ayuda** con preguntas frecuentes.
-- **Atajos de teclado:** `/` buscar, `Esc` limpiar la búsqueda, `Alt + 1…5` cambiar de sección.
+- **Atajos de teclado:** `/` buscar, `Esc` limpiar la búsqueda, `Ctrl + Z` deshacer, `Alt + 1…6` cambiar de sección.
 - Vista de impresión limpia de la tabla de resultados.
 
 ## Archivos

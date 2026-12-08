@@ -33,6 +33,7 @@
     <button class="nav-item" data-tab="reg"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-3.9 3.1-7 7-7 1.5 0 2.9.5 4 1.2"/><path d="M15 18l2.5 2.5L22 16"/></svg>Aprobar inscritos<span class="nav-count" id="badge-reg"></span></button>
     <button class="nav-item" data-tab="wx"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h12"/></svg>Asistentes<span class="nav-count" id="badge-wx"></span></button>
     <button class="nav-item" data-tab="db"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="2.5"/><path d="M4 5.5v13c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-13M4 12c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5"/></svg>Base de médicos<span class="nav-count" id="badge-db"></span></button>
+    <button class="nav-item" data-tab="hist"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>Historial<span class="nav-count" id="badge-hist"></span></button>
     <button class="nav-item" data-tab="help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.3a2.6 2.6 0 0 1 5 1c0 1.8-2.5 2.3-2.5 4"/><path d="M12 17.5h.01"/></svg>Ayuda</button>
   </nav>
 
@@ -46,6 +47,10 @@
     <label class="rf rf-min"><span>Tiempo mínimo para certificar</span><span class="rf-box"><input id="set-min" type="number" min="0" inputmode="numeric" value="0"><em>min</em></span></label>
   </section>
 
+  <div class="theme-row" role="group" aria-label="Tema de colores">
+    <span>Tema</span>
+    <button type="button" data-theme-set="auto">Auto</button><button type="button" data-theme-set="light">Claro</button><button type="button" data-theme-set="dark">Oscuro</button>
+  </div>
   <button class="db-status" id="db-status" data-state="loading" type="button">
     <span class="db-dot"></span>
     <span><span class="db-t" id="db-status-text">Sincronizando base…</span><span class="db-s" id="db-status-sub">Google Sheets</span></span>
@@ -62,6 +67,7 @@
     <div class="meta" id="att-chip" hidden>
       <span id="att-name"></span><span id="att-info"></span><span id="att-dur"></span>
       <button class="link" id="btn-use-dur" type="button" hidden>Usar como duración en la regla</button>
+      <button class="link" id="btn-add-file" type="button">Agregar otro reporte</button>
       <button class="link" id="btn-change-file" type="button">Cambiar reporte</button>
       <button class="link danger" id="btn-close-file" type="button">Cerrar reporte</button>
     </div>
@@ -73,10 +79,11 @@
     <div class="drop" id="drop-zone" role="button" tabindex="0" aria-label="Importar reporte de asistentes">
       <svg class="drop-ico" viewBox="0 0 44 44" aria-hidden="true"><path d="M12 4h14l10 10v24a2 2 0 0 1-2 2H12a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M26 4v10h10M23 22v11M18 28l5 5 5-5"/></svg>
       <h2>Importe el reporte de asistentes</h2>
-      <p>Arrastre aquí el archivo exportado de WebEx o Zoom, o elíjalo desde su equipo.</p>
-      <button class="btn btn-primary" type="button" tabindex="-1">Elegir archivo</button>
+      <p>Arrastre aquí el archivo exportado de WebEx o Zoom, o elíjalo desde su equipo. Si la actividad tuvo varias sesiones, elija todos los archivos a la vez: se combinan.</p>
+      <div class="drop-btns"><button class="btn btn-primary" type="button" tabindex="-1">Elegir archivos</button><button class="btn" type="button" data-paste="att">Pegar desde Excel</button></div>
       <div class="formats">CSV o Excel. Las columnas, el separador y la codificación se reconocen solos.</div>
-      <input id="file-att" type="file" accept=".csv,.txt,.tsv,.xlsx,.xls" hidden>
+      <input id="file-att" type="file" accept=".csv,.txt,.tsv,.xlsx,.xls" multiple hidden>
+      <input id="file-att-add" type="file" accept=".csv,.txt,.tsv,.xlsx,.xls" multiple hidden>
     </div>
     <ol class="steps">
       <li><b>Se consolida cada persona</b><span>Las reconexiones se suman, sin contar dos veces las conexiones simultáneas.</span></li>
@@ -93,11 +100,21 @@
     <div class="legend" id="strip-legend"></div>
 
     <div class="toolbar">
-      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span class="vh">Buscar</span><input id="val-search" type="search" placeholder="Buscar por nombre, correo o código   ( / )"></label>
+      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span class="vh">Buscar</span><input id="val-search" type="search" placeholder="Buscar por nombre, correo o código"></label>
       <button class="btn btn-primary" id="btn-cert" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="5"/><path d="M8.5 13l-1.5 8 5-3 5 3-1.5-8"/></svg>Lista para certificados</button>
       <button class="btn" id="btn-xlsx" type="button"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Informe en Excel</button>
       <button class="btn" id="btn-emails" type="button">Copiar correos</button>
       <button class="btn" id="btn-csv" type="button">CSV</button>
+      <details class="menu"><summary class="btn">Más<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
+        <div class="menu-pop">
+          <button type="button" id="btn-summary">Copiar resumen en texto<span>Para pegar en un correo o en WhatsApp</span></button>
+          <button type="button" id="btn-merge">Datos para combinar correspondencia<span>CSV con nombre, código y actividad, para hacer los certificados en Word</span></button>
+          <button type="button" id="btn-emails-cert">Copiar correos de quienes reciben certificado</button>
+          <button type="button" id="btn-hist-save">Guardar en el historial</button>
+          <button type="button" id="btn-print">Imprimir esta vista</button>
+        </div>
+      </details>
+      <button class="btn" id="btn-undo" type="button" hidden title="Ctrl + Z"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>Deshacer</button>
     </div>
 
     <div class="tabs" id="val-filters" role="tablist"></div>
@@ -138,7 +155,7 @@
       <svg class="drop-ico" viewBox="0 0 44 44" aria-hidden="true"><path d="M12 4h14l10 10v24a2 2 0 0 1-2 2H12a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M26 4v10h10M17 27l4 4 8-9"/></svg>
       <h2>Importe el reporte de inscripción</h2>
       <p>Exporte desde Zoom el informe de inscripción (registro) de la reunión o el seminario web y arrástrelo aquí.</p>
-      <button class="btn btn-primary" type="button" tabindex="-1">Elegir archivo</button>
+      <div class="drop-btns"><button class="btn btn-primary" type="button" tabindex="-1">Elegir archivo</button><button class="btn" type="button" data-paste="reg">Pegar desde Excel</button></div>
       <div class="formats">CSV o Excel. Se reconocen la pregunta del código profesional y el estado de aprobación de Zoom.</div>
       <input id="file-reg" type="file" accept=".csv,.txt,.tsv,.xlsx,.xls" hidden>
     </div>
@@ -161,6 +178,7 @@
       <button class="btn" id="btn-reg-xlsx" type="button"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Excel de aprobación</button>
       <button class="btn" id="btn-reg-view" type="button">Copiar correos de la vista</button>
       <button class="btn" id="btn-reg-csv" type="button">CSV</button>
+      <button class="btn" id="btn-reg-undo" type="button" hidden title="Ctrl + Z"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>Deshacer</button>
     </div>
 
     <div class="tabs" id="reg-filters" role="tablist"></div>
@@ -188,6 +206,10 @@
   <div class="msg info" id="wx-empty">Importe primero el reporte de asistentes en Revisión.</div>
   <div id="wx-results" hidden>
     <dl class="metrics" id="wx-stats"></dl>
+    <figure class="timeline" id="wx-timeline" hidden>
+      <figcaption><b>Personas conectadas durante la actividad</b><span id="wx-tl-note"></span></figcaption>
+      <div class="tl-wrap" id="wx-tl"></div>
+    </figure>
     <div class="two">
       <div>
         <div class="h3">Por provincia <button class="link" id="wx-clear-prov" type="button" hidden>Ver todas</button></div>
@@ -279,6 +301,47 @@
       </div>
     </div>
   </div>
+
+  <div class="bulk panel">
+    <div class="panel-h">Validar una lista de códigos</div>
+    <p class="hint">Pegue una lista, un médico por línea: el código y, si quiere, el nombre (por ejemplo, dos columnas copiadas de Excel). Se revisa que cada código exista y que el nombre coincida.</p>
+    <textarea id="bulk-in" rows="6" spellcheck="false" placeholder="7652	María José Rodríguez Porras&#10;1234	Carlos Mora&#10;5555"></textarea>
+    <div class="conn-actions" style="margin-top:12px">
+      <button class="btn btn-primary" id="bulk-run" type="button">Validar lista</button>
+      <button class="btn" id="bulk-csv" type="button" hidden>Descargar resultado (CSV)</button>
+      <button class="link" id="bulk-clear" type="button" hidden>Limpiar</button>
+      <span class="hint" id="bulk-info" style="margin:0"></span>
+    </div>
+    <div class="sheet solo" id="bulk-wrap" hidden style="margin-top:14px"><table><thead><tr><th class="c-n">#</th><th>Código</th><th>Nombre escrito</th><th>Nombre en el Colegio</th><th>Resultado</th></tr></thead><tbody id="bulk-tbody"></tbody></table></div>
+  </div>
+</section>
+
+<!-- ═══ Historial ═══ -->
+<section class="view" id="panel-hist" hidden>
+  <div class="head"><h1 class="page-title">Historial de actividades</h1><p class="lead">Cada vez que descarga la lista para certificados o el informe, la actividad queda aquí con su resultado. Puede volver a descargar la lista, copiar los correos o buscar en qué actividades se certificó un médico.</p></div>
+  <div class="msg info" id="hist-empty">Todavía no hay actividades. Se agregan solas al descargar la lista para certificados o el informe en Excel, o con <b>Más → Guardar en el historial</b>.</div>
+  <div id="hist-results" hidden>
+    <dl class="metrics" id="hist-stats"></dl>
+    <div class="toolbar">
+      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span class="vh">Buscar</span><input id="hist-search" type="search" placeholder="Buscar una actividad, o un médico por nombre, código o correo"></label>
+      <button class="btn" id="hist-xlsx" type="button"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Excel del historial</button>
+      <button class="btn" id="hist-backup" type="button">Respaldar</button>
+      <button class="btn" id="hist-restore" type="button">Restaurar respaldo</button>
+      <input type="file" id="file-hist" accept=".json" hidden>
+    </div>
+    <div id="hist-people" hidden>
+      <div class="db-sub-h" style="margin-top:0">Médicos encontrados en el historial</div>
+      <div class="sheet solo"><table><thead><tr><th>Médico</th><th style="width:110px">Código</th><th>Actividades con certificado</th></tr></thead><tbody id="hist-people-tbody"></tbody></table></div>
+      <div class="db-sub-h">Actividades</div>
+    </div>
+    <div class="sheet solo">
+      <table id="hist-table">
+        <thead><tr><th>Fecha</th><th>Actividad</th><th class="r">Asistentes</th><th class="r">Certificados</th><th>Tiempo mínimo</th><th>Acciones</th></tr></thead>
+        <tbody id="hist-tbody"></tbody>
+      </table>
+    </div>
+    <div class="foot"><span id="hist-count"></span><span>El historial se guarda en este navegador. Use <b>Respaldar</b> para guardarlo en un archivo o pasarlo a otra computadora.</span></div>
+  </div>
 </section>
 
 <!-- ═══ Ayuda ═══ -->
@@ -313,6 +376,18 @@
       </ol>
     </article>
     <article class="help-card">
+      <h2>Facilidades</h2>
+      <ul>
+        <li><b>Varias sesiones:</b> elija varios reportes a la vez, o use <b>Agregar otro reporte</b>: se combinan y el tiempo de cada persona se suma.</li>
+        <li><b>Pegar desde Excel:</b> no hace falta guardar un archivo; copie la tabla y péguela.</li>
+        <li><b>Deshacer:</b> cada corrección se puede revertir con el botón o con Ctrl + Z.</li>
+        <li><b>Más → Copiar resumen:</b> un texto listo para enviar con los resultados.</li>
+        <li><b>Más → Combinar correspondencia:</b> un CSV para generar los certificados en Word.</li>
+        <li><b>Historial:</b> vuelva a descargar listas de actividades pasadas y busque en qué actividades se certificó un médico.</li>
+        <li><b>Validar una lista:</b> en Base de médicos, pegue varios códigos y revíselos de una vez.</li>
+      </ul>
+    </article>
+    <article class="help-card">
       <h2>Su trabajo se guarda solo</h2>
       <p>El último reporte de cada sección y todas sus correcciones se guardan en este navegador. Si cierra la pestaña o se va la luz, al volver a abrir la página todo sigue donde lo dejó.</p>
       <p>Use <b>Cerrar reporte</b> cuando termine, sobre todo en computadoras compartidas: así se borran los datos de los asistentes de este equipo.</p>
@@ -335,12 +410,25 @@
     <dt><kbd>/</kbd></dt><dd>Ir al buscador de la sección actual</dd>
     <dt><kbd>Enter</kbd></dt><dd>En una casilla de código: guardar y pasar a la siguiente</dd>
     <dt><kbd>Esc</kbd></dt><dd>Limpiar el buscador</dd>
-    <dt><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>5</kbd></dt><dd>Cambiar de sección</dd>
+    <dt><kbd>Ctrl</kbd> + <kbd>Z</kbd></dt><dd>Deshacer la última corrección de código</dd>
+    <dt><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>6</kbd></dt><dd>Cambiar de sección</dd>
   </dl>
 </section>
 
 </main>
 </div>
+<dialog class="dlg" id="paste-dlg" aria-labelledby="paste-h">
+  <form method="dialog">
+    <h2 id="paste-h">Pegar datos desde Excel o Google Sheets</h2>
+    <p class="hint">Seleccione en la hoja la tabla completa, <b>con la fila de encabezados</b>, cópiela (Ctrl + C) y péguela aquí (Ctrl + V).</p>
+    <textarea id="paste-in" rows="12" spellcheck="false" placeholder="Nombre	Correo	Duración (minutos)	Código profesional&#10;…"></textarea>
+    <div class="conn-actions" style="margin-top:14px">
+      <button class="btn btn-primary" id="paste-ok" value="ok" type="submit">Usar estos datos</button>
+      <button class="btn" value="cancel" type="submit" formnovalidate>Cancelar</button>
+      <span class="hint" id="paste-info" style="margin:0"></span>
+    </div>
+  </form>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <noscript><p style="padding:24px">Esta página necesita JavaScript.</p></noscript>
 </body>
