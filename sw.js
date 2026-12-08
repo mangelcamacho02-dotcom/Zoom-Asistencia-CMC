@@ -2,7 +2,7 @@
 // - Archivos propios (HTML, CSS, JS): primero la red, para recibir siempre la última versión; si no hay red, la copia guardada.
 // - Librerías con versión fija (SheetJS, ExcelJS) y fuentes: primero la copia guardada.
 // - La hoja de Google NUNCA se guarda aquí: la app mantiene su propia copia de la base en el navegador.
-const CACHE = 'validador-cmc-v1';
+const CACHE = 'validador-cmc-v2';
 const CORE = ['./', 'index.html', 'styles.css', 'app.js', 'icon.svg', 'manifest.webmanifest', 'vendor/exceljs.min.js'];
 const STATIC_HOSTS = ['cdn.sheetjs.com', 'cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 

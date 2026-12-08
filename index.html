@@ -245,8 +245,10 @@
       <div class="big" id="db-count">—</div>
       <div class="hint" style="margin-bottom:18px">médicos registrados en la pestaña principal</div>
       <dl class="kv"><dt>Origen</dt><dd id="db-source">—</dd><dt>Actualizada</dt><dd id="db-date">—</dd></dl>
+      <dl class="kv" id="db-stats" hidden></dl>
       <div class="stack">
         <button class="btn btn-primary" id="db-refresh" type="button">Sincronizar ahora</button>
+        <button class="btn" id="db-discard" type="button" hidden>Descargar filas no incluidas</button>
         <button class="btn" id="db-upload" type="button">Cargar desde un archivo</button>
         <a class="btn" id="db-open" target="_blank" rel="noopener" style="text-decoration:none">Abrir la hoja de Google</a>
         <button class="btn" id="db-clear" type="button">Borrar copia local</button>

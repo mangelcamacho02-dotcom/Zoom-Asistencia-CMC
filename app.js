@@ -234,21 +234,33 @@ function pairsFromRows(rows){
     ci = H.findIndex(h=>h.includes('codigo')||h.includes('profesional')); if(ci<0) ci=0;
     ni = H.findIndex(h=>h.includes('nombre')); if(ni<0) ni = ci===0?1:0;
   }
-  const out=[], seen=new Set();
+  // Además de los pares válidos, se lleva la cuenta de lo que se descarta y por qué,
+  // para que el total se pueda cuadrar con el número de filas de la hoja.
+  const out=[], seen=new Map(), descartes=[];
+  let filas=0;
   for (let i=hi+1;i<rows.length;i++){
-    const r=rows[i]; const c=normCode(r[ci]); if(!c || seen.has(c)) continue;
-    seen.add(c); out.push([c, String(r[ni]||'').trim()]);
+    const r=rows[i]; filas++;
+    const raw=String(r[ci]??'').trim(), nombre=String(r[ni]||'').trim(), c=normCode(raw);
+    const fila=i+1;   // número de fila como se ve en la hoja (si el encabezado está en la fila 1)
+    if (!c){ descartes.push({fila, codigo:raw, nombre, motivo: raw ? 'Código no numérico o no válido' : 'Código vacío'}); continue; }
+    if (seen.has(c)){ descartes.push({fila, codigo:raw, nombre, motivo:'Código repetido (ya está en la fila '+seen.get(c)+')'}); continue; }
+    seen.set(c, fila); out.push([c, nombre]);
   }
+  out.stats = {filas, validos:out.length,
+    vacios: descartes.filter(d=>d.motivo==='Código vacío').length,
+    invalidos: descartes.filter(d=>d.motivo.startsWith('Código no')).length,
+    repetidos: descartes.filter(d=>d.motivo.startsWith('Código repetido')).length};
+  out.descartes = descartes;
   return out;
 }
-function setDB(pairs, source, updatedAt, save=true){
+function setDB(pairs, source, updatedAt, save=true, stats=pairs.stats, descartes=pairs.descartes){
   const map=new Map(), list=[], index=new Map();
   pairs.forEach(([c,n],i)=>{
     const tk=tokens(n); map.set(c,n); list.push({codigo:c, nombre:n, tk, s:tk.join(' ')});
     for (const t of new Set(tk)){ let a=index.get(t); if(!a){a=[];index.set(t,a);} a.push(i); }
   });
-  state.db = {map, list, index, count:list.length, source, updatedAt};
-  if (save) lsSet(CONFIG.DB_KEY, {source, updatedAt, pairs});
+  state.db = {map, list, index, count:list.length, source, updatedAt, stats:stats||null, descartes:descartes||[]};
+  if (save) lsSet(CONFIG.DB_KEY, {source, updatedAt, pairs, stats:stats||null, descartes:(descartes||[]).slice(0,5000)});
   renderDBInfo();
   revalidateAll();
 }
@@ -262,14 +274,44 @@ function renderDBInfo(){
   $('db-count').textContent = db ? db.count.toLocaleString('es-CR') : '—';
   $('db-source').textContent = db ? db.source : '—';
   $('db-date').textContent = db ? fmtDate(db.updatedAt) : '—';
+  const st = db?.stats;
+  $('db-stats').hidden = !st;
+  if (st){
+    const n = x => x.toLocaleString('es-CR');
+    const desc = st.filas - st.validos;
+    $('db-stats').innerHTML =
+      `<dt>Filas con datos en la hoja</dt><dd>${n(st.filas)}</dd>` +
+      `<dt>Médicos válidos</dt><dd>${n(st.validos)}</dd>` +
+      (st.repetidos ? `<dt>Códigos repetidos</dt><dd>${n(st.repetidos)}</dd>` : '') +
+      (st.vacios ? `<dt>Sin código</dt><dd>${n(st.vacios)}</dd>` : '') +
+      (st.invalidos ? `<dt>Código no válido</dt><dd>${n(st.invalidos)}</dd>` : '');
+    $('db-discard').hidden = !desc || !db.descartes?.length;
+    $('db-discard').textContent = `Descargar las ${n(desc)} filas no incluidas`;
+  } else $('db-discard').hidden = true;
 }
+// Se intenta primero la exportación directa a CSV: entrega cada celda tal cual.
+// La consulta “gviz” (respaldo) adivina un tipo por columna: si la columna de códigos mezcla
+// números y textos, deja VACÍOS los valores del tipo minoritario y esas filas se pierden.
 async function fetchFromSheet(){
   if (!conn.sheetId) throw new Error('no se ha configurado la hoja');
-  const r = await fetch(sheetUrl(), {cache:'no-store'});
-  if (!r.ok) throw new Error('HTTP '+r.status);
-  const t = await r.text();
-  if (/^\s*</.test(t)) throw new Error('la hoja no es pública');
-  return pairsFromRows(parseCSV(t));
+  const tries = [
+    [`https://docs.google.com/spreadsheets/d/${conn.sheetId}/export?format=csv&t=${Date.now()}`, 'Google Sheets'],
+    [sheetUrl(), 'Google Sheets (consulta gviz)']
+  ];
+  const errs=[];
+  for (const [url,label] of tries){
+    try{
+      const r = await fetch(url, {cache:'no-store'});
+      if (!r.ok) throw new Error('HTTP '+r.status);
+      const t = await r.text();
+      if (/^\s*</.test(t)) throw new Error('la hoja no es pública');
+      const pairs = pairsFromRows(parseCSV(t));
+      if (pairs.length < 10) throw new Error('muy pocos registros ('+pairs.length+')');
+      pairs.label = label;
+      return pairs;
+    }catch(e){ errs.push(label+': '+e.message); }
+  }
+  throw new Error(errs.join('; '));
 }
 async function fetchFromGAS(){
   if (!conn.gasUrl) throw new Error('sin respaldo configurado');
@@ -294,7 +336,7 @@ async function refreshDB(manual=false){
     try{
       const pairs = await fn();
       if (pairs.length < 10) throw new Error('muy pocos registros ('+pairs.length+')');
-      setDB(pairs, label, new Date().toISOString());
+      setDB(pairs, pairs.label || label, new Date().toISOString());
       setPill('ok', `${pairs.length.toLocaleString('es-CR')} médicos`);
       showMsg('db-msg', null);
       if ($('val-msg').textContent.includes('conecte la base') || $('val-msg').textContent.includes('No hay base de médicos')) showMsg('val-msg', null);
@@ -315,7 +357,7 @@ async function refreshDB(manual=false){
 }
 function loadDBCache(){
   const c = lsGet(CONFIG.DB_KEY);
-  if (c && Array.isArray(c.pairs) && c.pairs.length){ setDB(c.pairs, c.source+' (caché)', c.updatedAt, false); setPill('warn',`${c.pairs.length.toLocaleString('es-CR')} médicos`); }
+  if (c && Array.isArray(c.pairs) && c.pairs.length){ setDB(c.pairs, c.source+' (caché)', c.updatedAt, false, c.stats, c.descartes); setPill('warn',`${c.pairs.length.toLocaleString('es-CR')} médicos`); }
 }
 function searchDB(q){
   const db=state.db; if(!db) return [];
@@ -1715,6 +1757,10 @@ $('conn-forget').addEventListener('click',()=>{
 });
 $('db-refresh').addEventListener('click',()=>{ refreshDB(true); refreshStaff(true); });
 $('db-upload').addEventListener('click',()=>$('file-db').click());
+$('db-discard').addEventListener('click',()=>{
+  const d=state.db?.descartes||[]; if(!d.length) return;
+  downloadCSV([['Fila en la hoja','Código escrito','Nombre','Por qué no se incluyó'], ...d.map(x=>[x.fila,x.codigo,x.nombre,x.motivo])], 'base de médicos - filas no incluidas.csv');
+});
 $('file-db').addEventListener('change',async e=>{
   const f=e.target.files[0]; if(!f) return;
   try{
